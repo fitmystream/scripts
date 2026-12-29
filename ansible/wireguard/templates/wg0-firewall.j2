@@ -1,0 +1,51 @@
+#!/bin/bash
+# Managed by Ansible. Reconcile only the three AWG0 chains and their jumps.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+exec 9>/run/ansible-wg0-firewall.lock
+flock -w 30 9
+rules() {
+    cat <<'RULES'
+*filter
+:AWG0_INPUT - [0:0]
+:AWG0_FORWARD - [0:0]
+-A AWG0_INPUT -i {{ wg_wan_interface }} -p udp --dport {{ wg_port }} -j ACCEPT
+-A AWG0_INPUT -i wg0 -d 10.0.1.1 -p icmp --icmp-type echo-request -j ACCEPT
+-A AWG0_INPUT -i wg0 -j DROP
+-A AWG0_FORWARD -i wg0 -o wg0 -j DROP
+{% for network in ['0.0.0.0/8','10.0.0.0/8','100.64.0.0/10','127.0.0.0/8','169.254.0.0/16','172.16.0.0/12','192.168.0.0/16','224.0.0.0/4','240.0.0.0/4'] %}
+-A AWG0_FORWARD -i wg0 -d {{ network }} -j DROP
+{% endfor %}
+-A AWG0_FORWARD -i wg0 -o {{ wg_wan_interface }} -s 10.0.1.0/24 -m conntrack --ctstate NEW,ESTABLISHED,RELATED -j ACCEPT
+-A AWG0_FORWARD -i {{ wg_wan_interface }} -o wg0 -d 10.0.1.0/24 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+-A AWG0_FORWARD -i wg0 -j DROP
+-A AWG0_FORWARD -o wg0 -j DROP
+COMMIT
+*nat
+:AWG0_NAT - [0:0]
+-A AWG0_NAT -s 10.0.1.0/24 -o {{ wg_wan_interface }} -j MASQUERADE
+COMMIT
+RULES
+}
+snapshot() {
+    iptables -w 10 -S && iptables -w 10 -t nat -S
+}
+before=$(snapshot)
+rules | iptables-restore --wait 10 --noflush --test
+rules | iptables-restore --wait 10 --noflush
+hook() {
+    local table=$1 chain=$2 target=$3
+    local first
+    first=$(iptables -w 10 -t "$table" -S "$chain" | sed -n '2p')
+    if [[ $first != "-A $chain -j $target" ]]; then
+        while iptables -w 10 -t "$table" -C "$chain" -j "$target" 2>/dev/null; do
+            iptables -w 10 -t "$table" -D "$chain" -j "$target"
+        done
+        iptables -w 10 -t "$table" -I "$chain" 1 -j "$target"
+    fi
+}
+hook filter FORWARD AWG0_FORWARD
+hook filter INPUT AWG0_INPUT
+hook nat POSTROUTING AWG0_NAT
+after=$(snapshot)
+if [[ $before != "$after" ]]; then echo changed; fi

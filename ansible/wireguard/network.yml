@@ -1,0 +1,44 @@
+---
+- name: Detect the IPv4 default route after iproute2 installation
+  ansible.builtin.setup:
+    gather_subset: ['!all', '!min', network]
+
+- name: Validate outbound interface
+  ansible.builtin.assert:
+    that:
+      - wg_wan_interface is defined
+      - wg_wan_interface is match('^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}$')
+      - wg_wan_interface in ansible_facts.interfaces
+      - wg_wan_interface not in ['lo', 'wg0']
+    fail_msg: "Check IPv4 routing or set wg_wan_interface in group_vars/wireguard.yml."
+
+- name: Protect server configuration directory
+  ansible.builtin.file:
+    path: /etc/wireguard
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Install firewall rules for wg-quick PreUp
+  ansible.builtin.template:
+    src: wg0-firewall.j2
+    dest: /etc/wireguard/wg0-firewall
+    owner: root
+    group: root
+    mode: '0700'
+    validate: /bin/bash -n %s
+
+- name: Apply firewall rules even when wg0 is already running
+  ansible.builtin.command: /etc/wireguard/wg0-firewall
+  register: wg_firewall
+  changed_when: "'changed' in wg_firewall.stdout_lines"
+
+- name: Enable and persist IPv4 forwarding
+  ansible.posix.sysctl:
+    name: net.ipv4.ip_forward
+    value: "1"
+    state: present
+    sysctl_set: true
+    reload: true
+    sysctl_file: /etc/sysctl.d/99-wireguard-forward.conf

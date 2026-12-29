@@ -1,0 +1,46 @@
+---
+- name: Manage local WireGuard credentials
+  delegate_to: localhost
+  become: false
+  block:
+    - name: Generate the private key once without overwriting an existing key
+      ansible.builtin.shell:
+        cmd: |
+          set -eu
+          umask 077
+          command -v wg >/dev/null || { echo "Install wireguard-tools on localhost" >&2; exit 1; }
+          key=$(wg genkey) || { echo "wg genkey failed on localhost" >&2; exit 1; }
+          printf '%s\n' "$key" | wg pubkey >/dev/null || { echo "Invalid output from wg genkey" >&2; exit 1; }
+          tmp=$(mktemp ./key.XXXXXXXX)
+          trap 'rm -f "$tmp"' EXIT
+          printf '%s\n' "$key" > "$tmp"
+          ln "$tmp" {{ (client.name ~ '.key') | quote }}
+        chdir: "{{ wg_client_dir }}"
+        creates: "{{ wg_client_dir }}/{{ client.name }}.key"
+
+    - name: Protect private key
+      ansible.builtin.file:
+        path: "{{ wg_client_dir }}/{{ client.name }}.key"
+        state: file
+        mode: '0600'
+
+    - name: Derive public key
+      ansible.builtin.command:
+        argv: [wg, pubkey]
+        stdin: "{{ lookup('ansible.builtin.file', wg_client_dir ~ '/' ~ client.name ~ '.key') }}"
+      register: client_public_key
+      changed_when: false
+      check_mode: false
+      no_log: true
+
+    - name: Record public key for server template
+      ansible.builtin.set_fact:
+        wg_public_keys: "{{ wg_public_keys | combine({client.name: client_public_key.stdout}) }}"
+
+    - name: Render client profile
+      ansible.builtin.template:
+        src: client.conf.j2
+        dest: "{{ wg_client_dir }}/{{ client.name }}.conf"
+        mode: '0600'
+      no_log: true
+      diff: false

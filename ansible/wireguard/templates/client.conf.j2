@@ -1,0 +1,10 @@
+[Interface]
+PrivateKey = {{ lookup('ansible.builtin.file', wg_client_dir ~ '/' ~ client.name ~ '.key') }}
+Address = {{ client.ip }}/32, fd42:5747:1::{{ client.ip.split('.')[-1] }}/128
+DNS = {{ wg_dns | join(', ') }}
+
+[Peer]
+PublicKey = {{ server_pubkey }}
+Endpoint = {{ hostvars[inventory_hostname].wg_endpoint | default(hostvars[inventory_hostname].ansible_host) }}:{{ wg_port }}
+AllowedIPs = 0.0.0.0/0, ::/0
+PersistentKeepalive = 25

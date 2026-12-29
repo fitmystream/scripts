@@ -1,0 +1,5 @@
+wireguard:
+  hosts:
+    ufo_wireguard_vpn:
+      ansible_user: root
+      ansible_host: 45.12.114.236

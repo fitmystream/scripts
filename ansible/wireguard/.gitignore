@@ -1,0 +1,4 @@
+*.key
+*.conf
+*.retry
+.vault_pass*

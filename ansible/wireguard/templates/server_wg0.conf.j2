@@ -1,0 +1,13 @@
+# Managed by Ansible
+[Interface]
+Address = 10.0.1.1/24
+ListenPort = {{ wg_port }}
+PrivateKey = {{ server_privkey }}
+PreUp = /etc/wireguard/wg0-firewall
+{% for client in wg_clients %}
+
+# {{ client.name }}
+[Peer]
+PublicKey = {{ wg_public_keys[client.name] }}
+AllowedIPs = {{ client.ip }}/32
+{% endfor %}

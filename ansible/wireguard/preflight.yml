@@ -1,0 +1,41 @@
+---
+- name: Проверка VPS перед настройкой WireGuard
+  hosts: wireguard
+  gather_facts: false
+  any_errors_fatal: true
+  tags: [preflight]
+
+  tasks:
+    - name: Проверить подключение Ansible и Python на сервере
+      ansible.builtin.ping:
+
+    - name: Определить дистрибутив и интерпретатор Python
+      ansible.builtin.setup:
+        gather_subset: ['!all', '!min', distribution, python]
+
+    - name: Проверить совместимость сервера
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution in ['Ubuntu', 'Debian']
+        fail_msg: "Обнаружена ОС {{ ansible_facts.distribution }}. Требуется Ubuntu или Debian."
+        success_msg: "{{ ansible_facts.distribution }} {{ ansible_facts.distribution_version }}"
+
+    - name: Проверить маршрут IPv4, DNS, HTTP, HTTPS и внешний адрес с VPS
+      ansible.builtin.command:
+        argv: ["{{ ansible_facts.python.executable }}", "-"]
+        stdin: "{{ lookup('ansible.builtin.file', 'files/preflight.py') }}"
+      timeout: 45
+      check_mode: false
+      changed_when: false
+      register: wg_preflight
+      failed_when: wg_preflight.rc not in [0, 2]
+
+    - name: Показать результаты диагностики
+      ansible.builtin.debug:
+        var: wg_preflight.stdout_lines
+
+    - name: Остановить установку при сетевых ошибках
+      ansible.builtin.assert:
+        that: wg_preflight.rc == 0
+        fail_msg: "Проверка VPS не пройдена. См. причины выше. Настройка WireGuard отменена."
+        success_msg: "Сетевые проверки пройдены."
