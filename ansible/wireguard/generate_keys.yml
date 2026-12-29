@@ -1,0 +1,39 @@
+---
+- name: Подготовить ключи серверов WireGuard на управляющей машине
+  hosts: wireguard
+  gather_facts: false
+  any_errors_fatal: true
+  tags: [server_keys]
+  tasks:
+    - name: Создать недостающую пару ключей и зашифровать приватный ключ в Vault
+      wg_server_keyfile:
+
+    # Explicit loading makes newly created files available in the same run.
+    - name: Загрузить ключи текущего сервера из host_vars
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/host_vars/{{ inventory_hostname }}.yml"
+      no_log: true
+
+    - name: Проверить расшифровку и формат приватного ключа локально
+      ansible.builtin.command:
+        argv: [wg, pubkey]
+        stdin: "{{ server_privkey }}"
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      check_mode: false
+      register: wg_derived_server_key
+      no_log: true
+
+    - name: Проверить соответствие публичного ключа приватному
+      ansible.builtin.assert:
+        that: wg_derived_server_key.stdout == server_pubkey
+        fail_msg: "Пара ключей {{ inventory_hostname }} не совпадает. Восстановите файл из копии."
+
+    - name: Исключить повторное использование ключей среди выбранных серверов
+      ansible.builtin.assert:
+        that: >-
+          ansible_play_hosts_all | map('extract', hostvars, 'server_pubkey')
+          | unique(case_sensitive=true) | length == ansible_play_hosts_all | length
+        fail_msg: "У нескольких серверов совпадает публичный ключ. Проверьте host_vars."
+      run_once: true
