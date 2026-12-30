@@ -1,0 +1,27 @@
+---
+- name: Сравнить таблицу, загрузчик и systemd с конфигурацией проекта
+  ansible.builtin.command:
+    argv:
+      - /bin/bash
+      - -ec
+      - |
+        umask 077
+        script=$(mktemp)
+        trap 'rm -f -- "$script"' EXIT
+        cat > "$script"
+        bash "$script" audit
+    stdin: "{{ lookup('ansible.builtin.template', 'wireguard_nft.sh.j2') }}"
+    stdin_add_newline: false
+  register: wg_filter_audit
+  check_mode: false
+  changed_when: false
+  failed_when: wg_filter_audit.rc not in [0, 3, 4]
+
+- name: Состояние фильтра и счётчики
+  ansible.builtin.debug:
+    msg: "{{ wg_filter_audit.stdout_lines }}"
+
+- name: Проверить соответствие ожидаемому состоянию
+  ansible.builtin.assert:
+    that: wg_filter_audit.rc == (0 if wg_torrent_block_enabled else 4)
+    fail_msg: "Обнаружено расхождение с group_vars. Проверьте таблицу, файлы и службу по отчёту выше."

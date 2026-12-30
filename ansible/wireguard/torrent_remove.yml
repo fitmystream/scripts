@@ -1,0 +1,18 @@
+---
+- name: Снять блокировку портов без изменения WireGuard
+  hosts: wireguard
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Проверить принадлежность, сохранить правила и удалить фильтр
+      ansible.builtin.command:
+        argv: [/bin/bash, -s, --, remove]
+        stdin: "{{ lookup('ansible.builtin.file', 'files/wireguard_nft_remove.sh') }}"
+      register: wg_filter_remove
+      changed_when: "'changed' in wg_filter_remove.stdout_lines"
+      when: not ansible_check_mode
+
+    - name: Показать результат, пути к журналу и резервной копии
+      ansible.builtin.debug:
+        msg: "{{ wg_filter_remove.stderr_lines + wg_filter_remove.stdout_lines }}"
+      when: not ansible_check_mode

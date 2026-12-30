@@ -1,0 +1,7 @@
+---
+- name: Проверить параметры фильтра портов WireGuard
+  ansible.builtin.assert:
+    that:
+      - wg_torrent_block_enabled is boolean
+      - wg_torrent_block_source_ports is boolean
+      - wg_torrent_ports | wg_torrent_port_set | length > 0

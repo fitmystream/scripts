@@ -1,0 +1,37 @@
+---
+- name: Установить nft без запуска системного набора правил
+  ansible.builtin.apt:
+    name: [nftables, util-linux, iproute2]
+    state: present
+    policy_rc_d: 101
+    update_cache: true
+    cache_valid_time: 3600
+    lock_timeout: 300
+
+- name: Применить и проверить фильтр
+  when: not ansible_check_mode
+  block:
+    - name: Установить согласованный комплект загрузчика, юнита и таблицы
+      ansible.builtin.command:
+        argv:
+          - /bin/bash
+          - -ec
+          - |
+            umask 077
+            script=$(mktemp)
+            trap 'rm -f -- "$script"' EXIT
+            cat > "$script"
+            bash -n "$script"
+            bash "$script" install
+        stdin: "{{ lookup('ansible.builtin.template', 'wireguard_nft.sh.j2') }}"
+        stdin_add_newline: false
+      register: wg_filter_install
+      changed_when: "'changed' in wg_filter_install.stdout_lines"
+
+    - name: Запустить загрузчик, если служба ещё не активна
+      ansible.builtin.systemd_service:
+        name: wireguard-nft.service
+        state: started
+
+    - name: Проверить установленный фильтр и автозапуск
+      ansible.builtin.import_tasks: torrent_status.yml

@@ -14,3 +14,10 @@ wg_client_dir: "{{ lookup('ansible.builtin.env', 'HOME') }}/.wireguard/{{ invent
 wg_clients:
   - name: admin_ufo
     ip: 10.0.1.2
+
+# false пропускает установку. Для снятия действующих правил запустите torrent_remove.yml.
+wg_torrent_block_enabled: true
+wg_torrent_block_source_ports: true
+wg_torrent_ports:
+  - "6881-6889"
+  - "51413"

@@ -5,6 +5,9 @@
 - name: setup wireguard vpn server
   hosts: wireguard
   tasks:
+    - ansible.builtin.import_tasks: torrent_validate.yml
+      tags: [torrent]
+
     - name: Validate VPN port and DNS settings
       ansible.builtin.assert:
         that:
@@ -103,6 +106,11 @@
       changed_when: false
       failed_when: wg_check.rc != 0 or wg_check.stdout != (item.expected | string)
       when: not ansible_check_mode
+
+    - name: Настроить фильтр после проверки wg0
+      ansible.builtin.import_tasks: torrent_block.yml
+      when: wg_torrent_block_enabled
+      tags: [torrent]
 
   handlers:
     - name: Reload WireGuard

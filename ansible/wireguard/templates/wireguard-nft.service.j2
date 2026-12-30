@@ -1,0 +1,15 @@
+# managed by wireguard_nft.sh
+[Unit]
+Description=Filter BitTorrent ports forwarded through WireGuard
+After=nftables.service netfilter-persistent.service firewalld.service ufw.service
+PartOf=nftables.service netfilter-persistent.service firewalld.service ufw.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=WG_IF=wg0
+Environment=BLOCK_SOURCE_PORTS={{ wg_torrent_block_source_ports | int }}
+ExecStart=/bin/bash /etc/wireguard_nft/wireguard_nft.sh apply
+
+[Install]
+WantedBy=multi-user.target
