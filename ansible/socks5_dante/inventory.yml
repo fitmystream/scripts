@@ -2,6 +2,6 @@
 dante:
   hosts:
     ufo_socks5:
-      ansible_host: 45.12.114.236
+      ansible_host: 171.22.135.19
       ansible_user: root
       ansible_port: 22
