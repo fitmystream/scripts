@@ -1,0 +1,44 @@
+---
+- name: Создать отдельную группу для SOCKS5
+  ansible.builtin.group:
+    name: dante-proxy
+    system: true
+
+- name: Получить хеши паролей для конкретного узла и пользователя
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - passwd
+      - "-6"
+      - "-salt"
+      - "{{ ((inventory_hostname ~ '/' ~ item.name) | hash('sha256'))[:16] }}"
+      - "-stdin"
+    stdin: "{{ item.password }}"
+  register: dante_hashes
+  changed_when: false
+  loop: "{{ dante_users }}"
+  when: item.state == 'present'
+  no_log: true
+
+- name: Настроить системные учётные записи без оболочки и домашнего каталога
+  ansible.builtin.user:
+    name: "{{ item.item.name }}"
+    state: present
+    system: true
+    group: dante-proxy
+    comment: "Managed by Ansible SOCKS5 Dante"
+    create_home: false
+    shell: /bin/false
+    password: "{{ item.stdout }}"
+  loop: "{{ dante_hashes.results }}"
+  when: not item.skipped | default(false) and not ansible_check_mode
+  no_log: true
+
+- name: Удалить явно отозванные учётные записи
+  ansible.builtin.user:
+    name: "{{ item.name }}"
+    state: absent
+    remove: false
+  loop: "{{ dante_users }}"
+  when: item.state == 'absent'
+  no_log: true

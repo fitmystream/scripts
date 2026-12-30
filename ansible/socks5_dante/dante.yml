@@ -1,0 +1,57 @@
+---
+- name: Обновить список адресов после установки iproute2
+  ansible.builtin.setup:
+    gather_subset: ["!all", "!min", network]
+
+- name: Проверить конфигурацию Dante перед атомарной заменой файла
+  ansible.builtin.copy:
+    dest: /etc/danted.conf
+    owner: root
+    group: root
+    mode: '0644'
+    backup: true
+    validate: /usr/sbin/danted -V -f %s
+    content: |
+      # Managed by Ansible
+      logoutput: {{ dante_logoutput }}
+      user.privileged: root
+      user.unprivileged: nobody
+      internal: {{ dante_internal }} port={{ dante_port }}
+      external.protocol: ipv4
+      external: {{ dante_host.interface }}
+      socksmethod: username
+      clientmethod: none
+
+      {% for network in (dante_allowed_networks + ['127.0.0.1/32']) | unique %}
+      client pass {
+          from: {{ network }} to: 0.0.0.0/0
+      }
+      {% endfor %}
+
+      {% set reserved = ['0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8',
+                         '169.254.0.0/16', '172.16.0.0/12', '192.0.0.0/24', '192.168.0.0/16',
+                         '198.18.0.0/15', '224.0.0.0/4', '240.0.0.0/4'] %}
+      {% for network in reserved + (ansible_facts.all_ipv4_addresses | default([]) | sort | map('regex_replace', '$', '/32') | list) %}
+      socks block {
+          from: 0.0.0.0/0 to: {{ network }}
+      }
+      {% endfor %}
+      socks pass {
+          from: 0.0.0.0/0 to: 0.0.0.0/0
+          command: connect
+          protocol: tcp
+          proxyprotocol: socks_v5
+          group: dante-proxy
+          socksmethod: username
+      }
+  notify: Перезапустить Dante
+
+- name: Применить изменения до проверки состояния службы
+  ansible.builtin.meta: flush_handlers
+
+- name: Запустить Dante и включить автозапуск
+  ansible.builtin.systemd_service:
+    name: danted
+    enabled: true
+    state: started
+  when: not ansible_check_mode

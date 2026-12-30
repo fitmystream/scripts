@@ -1,0 +1,220 @@
+---
+- name: Диагностика VPS перед настройкой Dante
+  hosts: dante
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  tags: [preflight, always]
+  environment:
+    LC_ALL: C
+  tasks:
+    - name: Проверить Ansible и Python
+      ansible.builtin.ping:
+
+    - name: Собрать системные сведения
+      ansible.builtin.setup:
+        gather_subset: ['!all', min, hardware, network]
+
+    - name: Проверить платформу и параметры
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution in ['Ubuntu', 'Debian']
+          - ansible_facts.user_uid == 0
+          - ansible_facts.service_mgr == 'systemd'
+          - dante_port is integer and 1 <= dante_port <= 65535
+          - ssh_port is integer and 1 <= ssh_port <= 65535 and ssh_port != dante_port
+          - dante_logoutput in ['syslog', 'stderr']
+          - dante_allowed_networks is sequence and dante_allowed_networks is not string and dante_allowed_networks | length > 0
+          - swap_size_mb is integer and swap_size_mb > 0
+          - swap_file is match('^/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$')
+          - swap_enabled is boolean and ufw_enabled is boolean
+
+    - name: Проверить маршруты, адреса, порт и свободное место
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_facts.python.executable }}"
+          - "-"
+          - "{{ dante_external }}"
+          - "{{ dante_internal }}"
+          - "{{ dante_port }}"
+          - "{{ dante_allowed_networks | to_json }}"
+          - "{{ swap_size_mb if swap_enabled else 0 }}"
+          - "{{ swap_file }}"
+          - "{{ ssh_port }}"
+        stdin: |
+          import ipaddress, json, os, re, shutil, socket, subprocess, sys
+          external, bind, port, networks, size, path, ssh = sys.argv[1:]
+          for net in json.loads(networks):
+              if str(ipaddress.IPv4Network(net)) != net:
+                  sys.exit("Укажите IPv4 CIDR: " + str(net))
+          ipaddress.IPv4Address(bind)
+          routes = [r for r in map(str.split, open('/proc/net/route'))
+                    if len(r) >= 8 and r[1] == r[7] == '00000000' and int(r[3], 16) & 1]
+          if not routes:
+              sys.exit("Нет маршрута IPv4 по умолчанию")
+          if external == 'auto':
+              external = min(routes, key=lambda r: int(r[6]))[0]
+          if (not re.fullmatch(r'[A-Za-z0-9_.-]{1,15}', external)
+                  or external not in dict(socket.if_nameindex()).values()
+                  or re.match(r'^(lo$|wg|tun|tap|tailscale|docker|veth)', external)):
+              sys.exit("Проверьте dante_external: " + external)
+          listeners = set()
+          for table in ('/proc/net/tcp', '/proc/net/tcp6'):
+              if not os.path.exists(table):
+                  continue
+              for row in list(map(str.split, open(table)))[1:]:
+                  if row[3] == '0A':
+                      listeners.add(int(row[1].split(':')[1], 16))
+          if int(ssh) not in listeners:
+              sys.exit("Порт SSH не слушается, проверьте ssh_port")
+          if int(port) in listeners:
+              if not shutil.which('ss'):
+                  sys.exit("Порт занят, нужен ss из iproute2 для определения процесса")
+              sockets = subprocess.check_output(['ss','-Hlnpt','sport = :' + port], text=True)
+              if not sockets or any('"danted"' not in s for s in sockets.splitlines()):
+                  sys.exit("Порт занят другим процессом: " + sockets)
+          free = shutil.disk_usage('/').free // 1048576
+          swaps = list(map(str.split, open('/proc/swaps')))[1:]
+          total = sum(int(r[2]) for r in swaps)
+          # Ядро резервирует заголовок в начале каждой области swap.
+          enough = total + len(swaps) * (os.sysconf('SC_PAGE_SIZE') // 1024) >= int(size)*1024
+          active = any(r[0] == path for r in swaps)
+          if not enough and not os.path.lexists(path) and free < int(size)+128:
+              sys.exit("Недостаточно места для swap и пакетов")
+          if not enough and active:
+              sys.exit("Активный swap меньше заданного. Автоматическое изменение размера отключено.")
+          print(json.dumps(dict(interface=external, free_mib=free, swap_kib=total,
+                                active=active, enough=enough, port_busy=int(port) in listeners)))
+      register: diagnostics
+      check_mode: false
+      changed_when: false
+
+    - name: Сохранить результат диагностики
+      ansible.builtin.set_fact:
+        dante_host: "{{ diagnostics.stdout | from_json }}"
+
+    - name: Проверить UFW, WireGuard и действующие правила маршрутизации
+      ansible.builtin.shell: |
+        set -eu
+        if command -v ufw >/dev/null; then ufw status; else echo 'UFW absent'; fi
+        if test -d /etc/wireguard && ls /etc/wireguard/*.conf >/dev/null 2>&1; then echo WireGuard; fi
+        if command -v wg >/dev/null; then wg show interfaces; fi
+        if command -v iptables-save >/dev/null; then
+          rules=$(iptables-save)
+          printf '%s\n' "$rules" | grep -E '^(-A |:AWG|:.* DROP )' | head -5
+        fi
+        if command -v nft >/dev/null; then nft list tables; fi
+        if test "$(cat /proc/sys/net/ipv4/ip_forward)" = 1; then echo forwarding; fi
+      changed_when: false
+      check_mode: false
+      register: firewall_probe
+
+    - name: Показать состояние VPS
+      ansible.builtin.debug:
+        msg:
+          os: "{{ ansible_facts.distribution }} {{ ansible_facts.distribution_version }}"
+          ram_mib: "{{ ansible_facts.memtotal_mb }}"
+          resources: "{{ dante_host }}"
+          firewall: "{{ firewall_probe.stdout_lines }}"
+
+    - name: Проверить DNS, HTTP, HTTPS и публичный IPv4
+      ansible.builtin.command:
+        argv: ["{{ ansible_facts.python.executable }}", "-"]
+        stdin: |
+          """Read-only IPv4 checks run on the managed VPS with the system Python."""
+          from concurrent.futures import ThreadPoolExecutor
+          from http.client import HTTPResponse, HTTPException
+          from ipaddress import IPv4Address
+          import socket
+          import ssl
+          import sys
+
+          # Two distinct providers also report the public address. Never follow redirects.
+          TARGETS = [
+              ("http", "example.com", False),
+              ("http", "deb.debian.org", False),
+              ("https", "example.com", False),
+              ("https", "api.ipify.org", True),
+              ("https", "checkip.amazonaws.com", True),
+          ]
+
+
+          def probe(target):
+              scheme, host, reports_ip = target
+              port = 443 if scheme == "https" else 80
+              stage = "DNS"
+              address = ""
+              try:
+                  # Keep the original name for both Host and TLS certificate validation.
+                  address = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)[0][4][0]
+                  stage = "TCP"
+                  with socket.create_connection((address, port), timeout=6) as sock:
+                      stream = sock
+                      if scheme == "https":
+                          stage = "TLS"
+                          stream = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
+                      with stream:
+                          stage = "HTTP"
+                          stream.sendall(("GET / HTTP/1.1\r\nHost: " + host +
+                                          "\r\nConnection: close\r\n\r\n").encode("ascii"))
+                          with HTTPResponse(stream) as response:
+                              response.begin()
+                              status = response.status
+                              external = None
+                              if reports_ip and status == 200:
+                                  stage = "IPv4"
+                                  try:
+                                      ip = IPv4Address(response.read(64).decode("ascii").strip())
+                                      if ip.is_global and not ip.is_multicast:
+                                          external = str(ip)
+                                  except (ValueError, OSError, HTTPException):
+                                      pass
+                              return address, 200 <= status < 400, "HTTP %d" % status, external
+              except (OSError, HTTPException) as exc:
+                  return address, False, "%s — %s" % (stage, exc), None
+
+
+          def main():
+              # Minimal Debian images may not have iproute2 until the installation step.
+              with open("/proc/net/route", encoding="ascii") as routes:
+                  interfaces = [row[0] for row in map(str.split, routes)
+                                if len(row) >= 8 and row[1] == row[7] == "00000000"
+                                and int(row[3], 16) & 1 and row[0] not in ("lo", "wg0")]
+              if not interfaces:
+                  print("Нет активного маршрута IPv4 по умолчанию вне wg0.")
+                  return 2
+              print("Маршрут IPv4 по умолчанию через " + ", ".join(sorted(set(interfaces))))
+              counts = {"http": 0, "https": 0}
+              ips = set()
+              resolved = set()
+              with ThreadPoolExecutor(max_workers=len(TARGETS)) as pool:
+                  for (scheme, host, _), (address, ok, detail, ip) in zip(TARGETS, pool.map(probe, TARGETS)):
+                      if address:
+                          resolved.add(host)
+                      if ip:
+                          ips.add(ip)
+                      counts[scheme] += int(ok)
+                      print("%s://%s [%s] — %s" % (scheme, host, address or "нет IPv4", detail))
+              print("DNS — разрешено имён: %d из %d" % (len(resolved), len({t[1] for t in TARGETS})))
+              print("Внешний IPv4 — " + (", ".join(sorted(ips)) or "определить не удалось"))
+              print("HTTP — %d/2 (минимум 1), HTTPS — %d/3 (минимум 2)" %
+                    (counts["http"], counts["https"]))
+              return 0 if counts["http"] >= 1 and counts["https"] >= 2 else 2
+
+
+          if __name__ == "__main__":
+              sys.exit(main())
+      register: probes
+      timeout: 45
+      check_mode: false
+      changed_when: false
+      failed_when: probes.rc not in [0, 2]
+
+    - name: Показать результаты сетевых проверок
+      ansible.builtin.debug:
+        var: probes.stdout_lines
+
+    - name: Остановить установку при сетевых ошибках
+      ansible.builtin.assert:
+        that: probes.rc == 0
+        fail_msg: "Не пройдены сетевые проверки VPS."

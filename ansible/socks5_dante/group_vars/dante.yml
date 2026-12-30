@@ -1,0 +1,18 @@
+---
+dante_port: 1080
+dante_internal: "0.0.0.0"
+# auto выбирает интерфейс маршрута IPv4. Можно указать eth0 или ens3.
+dante_external: auto
+dante_logoutput: syslog
+# Для ограничения доступа укажите IPv4-сети клиентов в формате CIDR.
+dante_allowed_networks:
+  - "0.0.0.0/0"
+
+swap_enabled: true
+# Минимум суммарного swap. Существующие файлы не переформатируются.
+swap_size_mb: 512
+swap_file: /swapfile
+
+# false оставляет текущую конфигурацию UFW без изменений.
+ufw_enabled: true
+ssh_port: "{{ ansible_port | default(22) | int }}"

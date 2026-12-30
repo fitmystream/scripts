@@ -1,0 +1,34 @@
+---
+- name: Определить возможность включения UFW без вмешательства в существующие правила
+  ansible.builtin.set_fact:
+    ufw_safe: >-
+      {{ firewall_probe.stdout is search('(?m)^Status: active$') or
+         firewall_probe.stdout in ['UFW absent', 'Status: inactive'] }}
+
+- name: Настроить UFW на свободном узле или дополнить активные правила
+  when: ufw_safe
+  block:
+    - name: Сначала разрешить SSH
+      community.general.ufw:
+        rule: allow
+        port: "{{ ssh_port }}"
+        proto: tcp
+
+    - name: Разрешить TCP для клиентов Dante
+      community.general.ufw:
+        rule: allow
+        from_ip: "{{ item }}"
+        port: "{{ dante_port }}"
+        proto: tcp
+      loop: "{{ dante_allowed_networks }}"
+
+    - name: Включить UFW
+      community.general.ufw:
+        state: enabled
+
+- name: Предупредить о существующей сетевой конфигурации
+  ansible.builtin.debug:
+    msg: >-
+      UFW оставлен выключенным. Обнаружены WireGuard, forwarding или другие правила.
+      Проверьте доступность TCP {{ dante_port }} во внешнем firewall.
+  when: not ufw_safe

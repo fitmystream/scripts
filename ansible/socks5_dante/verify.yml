@@ -1,0 +1,112 @@
+---
+- name: Проверить SOCKS5 с самого VPS
+  hosts: dante
+  become: true
+  gather_facts: false
+  tags: [verify]
+  environment:
+    LC_ALL: C
+  tasks:
+    - name: Проверить фактическое состояние после установки
+      when: not ansible_check_mode
+      block:
+        - name: Выбрать локальный адрес и активные учётные записи
+          ansible.builtin.set_fact:
+            proxy_ip: "{{ '127.0.0.1' if dante_internal == '0.0.0.0' else dante_internal }}"
+            proxy_accounts: "{{ dante_users | selectattr('state','equalto','present') | list }}"
+          no_log: true
+
+        - name: Проверить работу службы и автозапуск
+          ansible.builtin.command: "systemctl {{ item }} danted"
+          loop: [is-active, is-enabled]
+          changed_when: false
+
+        - name: Дождаться готовности порта
+          ansible.builtin.wait_for:
+            host: "{{ proxy_ip }}"
+            port: "{{ dante_port }}"
+            timeout: 15
+
+        - name: Проверить явный отказ SOCKS5 при предложении анонимного метода
+          ansible.builtin.command:
+            argv: [python3, "-", "{{ proxy_ip }}", "{{ dante_port }}"]
+            stdin: |
+              import socket, sys
+              with socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=5) as sock:
+                  sock.sendall(bytes([5, 1, 0]))
+                  if sock.recv(2, socket.MSG_WAITALL) != bytes([5, 255]):
+                      sys.exit("Сервер не подтвердил отказ в анонимном доступе")
+          changed_when: false
+
+        - name: Проверить HTTPS через SOCKS5 с паролем и получить внешний IPv4
+          ansible.builtin.command:
+            argv:
+              - curl
+              - "-q"
+              - --silent
+              - --show-error
+              - --fail
+              - --max-time
+              - "15"
+              - --noproxy
+              - ""
+              - --proxy
+              - "socks5h://{{ proxy_ip }}:{{ dante_port }}"
+              - --config
+              - "-"
+              - https://api.ipify.org
+            stdin: |
+              proxy-user = {{ (item.name ~ ':' ~ item.password) | to_json(ensure_ascii=false) }}
+          loop: "{{ proxy_accounts }}"
+          changed_when: false
+          register: proxy_tests
+          no_log: true
+
+        - name: Извлечь только адреса выхода
+          ansible.builtin.set_fact:
+            proxy_addresses: "{{ proxy_tests.results | map(attribute='stdout') | unique | list }}"
+          no_log: true
+
+        - name: Проверить публичные IPv4 и объём подключённого swap
+          ansible.builtin.command:
+            argv: [python3, "-", "{{ swap_size_mb if swap_enabled else 0 }}", "{{ proxy_addresses | to_json }}"]
+            stdin: |
+              import ipaddress, json, os, sys
+              ips = json.loads(sys.argv[2])
+              if not ips or not all(ipaddress.IPv4Address(ip).is_global for ip in ips):
+                  sys.exit("Публичный IPv4 не получен")
+              rows = list(map(str.split, open('/proc/swaps')))[1:]
+              total = sum(int(row[2]) for row in rows)
+              if total + len(rows)*os.sysconf('SC_PAGE_SIZE')//1024 < int(sys.argv[1])*1024:
+                  sys.exit("Недостаточно активного swap")
+              print(round(total / 1024, 2))
+          changed_when: false
+          register: verified_swap
+
+        - name: Получить состояние UFW
+          ansible.builtin.shell: |
+            if command -v ufw >/dev/null; then ufw status; else echo 'UFW absent'; fi
+          register: verified_ufw
+          changed_when: false
+          failed_when: >-
+            verified_ufw.rc != 0 or
+            (ufw_enabled and (ufw_safe | default(false)) and 'Status: active' not in verified_ufw.stdout)
+
+        - name: Прочитать фактический внешний интерфейс
+          ansible.builtin.command: grep '^external:' /etc/danted.conf
+          register: verified_interface
+          changed_when: false
+
+        - name: Результаты проверки Dante
+          ansible.builtin.debug:
+            msg:
+              server: "{{ ansible_host }}:{{ dante_port }}"
+              interface: "{{ verified_interface.stdout.split() | last }}"
+              users: "{{ proxy_accounts | map(attribute='name') | list }}"
+              service: active
+              autostart: enabled
+              swap_mib: "{{ verified_swap.stdout }}"
+              ufw: "{{ verified_ufw.stdout_lines | first }}"
+              anonymous: denied
+              socks5: passed
+              external_ipv4: "{{ proxy_addresses }}"

@@ -1,0 +1,59 @@
+---
+- name: Проверить путь swap без перехода по ссылкам
+  ansible.builtin.stat:
+    path: "{{ swap_file }}"
+    get_checksum: false
+    get_mime: false
+  register: swap_stat
+
+- name: Подготовить файл при нехватке swap или восстановить запись активного файла
+  when: not dante_host.enough or dante_host.active
+  block:
+    - name: Исключить ссылки, посторонние и слишком маленькие файлы
+      ansible.builtin.assert:
+        that:
+          - >-
+            not swap_stat.stat.exists or
+            (swap_stat.stat.isreg and swap_stat.stat.nlink == 1 and
+             swap_stat.stat.uid == 0 and
+             (dante_host.active or swap_stat.stat.size >= swap_size_mb * 1048576))
+
+    - name: Проверить сигнатуру существующего файла
+      ansible.builtin.command:
+        argv: [blkid, -p, -s, TYPE, -o, value, "{{ swap_file }}"]
+      register: signature
+      changed_when: false
+      check_mode: false
+      failed_when: signature.rc != 0 or signature.stdout != 'swap'
+      when: swap_stat.stat.exists and not dante_host.active
+
+    - name: Выделить место без разреженных блоков и без перезаписи
+      ansible.builtin.shell: |
+        umask 077
+        dd if=/dev/zero of={{ swap_file | quote }} bs=1M count={{ swap_size_mb }} conv=excl
+      when: not swap_stat.stat.exists
+
+    - name: Ограничить доступ к swap
+      ansible.builtin.file:
+        path: "{{ swap_file }}"
+        owner: root
+        group: root
+        mode: '0600'
+      when: swap_stat.stat.exists or not ansible_check_mode
+
+    - name: Создать сигнатуру только на новом файле
+      ansible.builtin.command: "mkswap {{ swap_file }}"
+      changed_when: true
+      when: not swap_stat.stat.exists
+
+    - name: Подключить swap
+      ansible.builtin.command: "swapon {{ swap_file }}"
+      changed_when: true
+      when: not dante_host.active
+
+    - name: Обеспечить подключение swap при загрузке
+      ansible.builtin.lineinfile:
+        path: /etc/fstab
+        regexp: '^\s*{{ swap_file | regex_escape }}\s+'
+        line: "{{ swap_file }} none swap sw 0 0"
+        backup: true

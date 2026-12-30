@@ -1,0 +1,87 @@
+---
+# Требуются Ansible и community.general (ansible-galaxy collection install community.general).
+# Из каталога проекта:
+# ansible-playbook -i inventory.yml preflight.yml
+# ansible-playbook -i inventory.yml playbook.yml --vault-password-file .env/vault.yml
+# ansible-playbook -i inventory.yml playbook.yml --tags users --vault-password-file .env/vault.yml
+# ansible-playbook -i inventory.yml verify.yml --vault-password-file .env/vault.yml
+# Ключ храните отдельно от Git. Сохраните резервную копию в менеджере паролей.
+# Для проверки снаружи разрешите TCP-порт также в панели провайдера.
+- import_playbook: preflight.yml
+
+- name: Установить SOCKS5 на VPS
+  hosts: dante
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Проверить уникальность имён и наличие активного пользователя
+      ansible.builtin.assert:
+        that:
+          - dante_users | map(attribute='name') | unique | length == dante_users | length
+          - dante_users | selectattr('state','equalto','present') | list | length > 0
+      tags: [users, dante]
+
+    - name: Исключить изменение чужих системных пользователей
+      ansible.builtin.command:
+        argv: ["{{ ansible_facts.python.executable }}", "-", "{{ dante_users | map(attribute='name') | list | to_json }}"]
+        stdin: |
+          import grp, json, pwd, re, sys
+          for name in json.loads(sys.argv[1]):
+              if not re.fullmatch('[a-z_][a-z0-9_-]{0,30}', name):
+                  sys.exit("Недопустимое имя пользователя")
+              try:
+                  account = pwd.getpwnam(name)
+              except KeyError:
+                  continue
+              if (account.pw_uid == 0 or account.pw_gecos != 'Managed by Ansible SOCKS5 Dante'
+                      or grp.getgrgid(account.pw_gid).gr_name != 'dante-proxy'):
+                  sys.exit("Учётная запись не принадлежит проекту: " + name)
+      changed_when: false
+      check_mode: false
+      tags: [users, dante]
+
+    - name: Проверить доступ к секретам до изменения VPS
+      ansible.builtin.assert:
+        that:
+          - item.state in ["present", "absent"]
+          - item.state == "absent" or item.password is string
+          - item.state == "absent" or 1 <= item.password | length <= 255
+          - item.state == "absent" or item.password is not search('[\r\n]')
+      loop: "{{ dante_users }}"
+      no_log: true
+      tags: [users, dante]
+
+    - name: Подготовить swap
+      ansible.builtin.import_tasks: swap.yml
+      when: swap_enabled
+      tags: [swap]
+
+    - name: Установить пакеты без запуска Dante со штатным конфигом
+      ansible.builtin.apt:
+        name: "{{ ['dante-server', 'openssl', 'curl', 'iproute2'] + (['ufw'] if ufw_enabled else []) }}"
+        update_cache: true
+        cache_valid_time: 3600
+        policy_rc_d: 101
+      tags: [users, dante, firewall]
+
+    - name: Настроить пользователей
+      ansible.builtin.import_tasks: users.yml
+      tags: [users, dante]
+
+    - name: Настроить службу
+      ansible.builtin.import_tasks: dante.yml
+      tags: [dante]
+
+    - name: Настроить сетевой экран
+      ansible.builtin.import_tasks: firewall.yml
+      when: ufw_enabled
+      tags: [firewall]
+
+  handlers:
+    - name: Перезапустить Dante
+      ansible.builtin.systemd_service:
+        name: danted
+        state: restarted
+
+- import_playbook: verify.yml
