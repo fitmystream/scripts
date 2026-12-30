@@ -31,10 +31,10 @@ class ActionModule(ActionBase):
         if self._task.check_mode:
             raise AnsibleActionFail("Generate missing server keys without --check first.")
 
-        # Use the same Vault credentials that ansible-playbook already prompted for.
+        # Reuse the Vault secret loaded by ansible-playbook from the password file.
         vault = self._loader._vault
         if not vault.secrets or len(vault.secrets) != 1:
-            raise AnsibleActionFail("Supply one Vault password with --ask-vault-pass or --vault-password-file.")
+            raise AnsibleActionFail("Supply one Vault password file: --vault-password-file .env/vault.yml")
         vault_id, secret = vault.secrets[0]
         try:
             private = subprocess.check_output(["wg", "genkey"], timeout=10).strip()

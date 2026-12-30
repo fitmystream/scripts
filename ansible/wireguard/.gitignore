@@ -2,3 +2,5 @@
 *.conf
 *.retry
 .vault_pass*
+
+/.env/
